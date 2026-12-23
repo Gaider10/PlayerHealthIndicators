@@ -1,21 +1,17 @@
 package me.andrew.healthindicators.mixin;
 
-import com.mojang.blaze3d.systems.RenderSystem;
 import me.andrew.healthindicators.Config;
-import me.andrew.healthindicators.HeartType;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.font.TextRenderer;
+import net.minecraft.client.font.TextRenderer.TextLayerType;
 import net.minecraft.client.network.AbstractClientPlayerEntity;
 import net.minecraft.client.render.*;
 import net.minecraft.client.render.entity.EntityRendererFactory;
 import net.minecraft.client.render.entity.LivingEntityRenderer;
 import net.minecraft.client.render.entity.PlayerEntityRenderer;
 import net.minecraft.client.render.entity.model.PlayerEntityModel;
-import net.minecraft.client.texture.GuiAtlasManager;
-import net.minecraft.client.texture.Sprite;
 import net.minecraft.client.util.math.MatrixStack;
 import net.minecraft.entity.Entity;
-import net.minecraft.item.ArmorItem;
-import net.minecraft.item.ItemStack;
 import net.minecraft.scoreboard.ScoreboardDisplaySlot;
 import net.minecraft.util.math.MathHelper;
 import org.joml.Matrix4f;
@@ -24,6 +20,8 @@ import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+import java.util.Locale;
 
 @Mixin(PlayerEntityRenderer.class)
 public abstract class PlayerEntityRendererMixin extends LivingEntityRenderer<AbstractClientPlayerEntity, PlayerEntityModel<AbstractClientPlayerEntity>> {
@@ -54,67 +52,18 @@ public abstract class PlayerEntityRendererMixin extends LivingEntityRenderer<Abs
 
         matrixStack.multiply(this.dispatcher.getRotation());
 //            matrixStack.multiply(Vector3f.POSITIVE_X.getDegreesQuaternion(mc.gameRenderer.getCamera().getPitch()));
-        matrixStack.scale(-1, 1, 1);
 
         float pixelSize = 0.025F;
-        matrixStack.scale(pixelSize, pixelSize, pixelSize);
-        matrixStack.translate(0, Config.getHeartOffset(), 0);
+        // Flip Y so the text is drawn right side up on the camera-facing billboard.
+        matrixStack.scale(pixelSize, -pixelSize, pixelSize);
+        matrixStack.translate(0, -Config.getHeartOffset(), 0);
 
-        GuiAtlasManager guiAtlasManager = MinecraftClient.getInstance().getGuiAtlasManager();
-
-        RenderSystem.setShader(GameRenderer::getPositionTexProgram);
-        RenderSystem.setShaderTexture(0, guiAtlasManager.getSprite(HeartType.EMPTY.texture).getAtlasId());
-        RenderSystem.enableDepthTest();
-        BufferBuilder vertexConsumer = Tessellator.getInstance().begin(VertexFormat.DrawMode.QUADS, VertexFormats.POSITION_TEXTURE);
+        TextRenderer textRenderer = MinecraftClient.getInstance().textRenderer;
+        String heartsText = formatHearts(abstractClientPlayerEntity.getHealth() / 2.0F);
 
         Matrix4f model = matrixStack.peek().getPositionMatrix();
-
-        int healthRed = MathHelper.ceil(abstractClientPlayerEntity.getHealth());
-        int maxHealth = MathHelper.ceil(abstractClientPlayerEntity.getMaxHealth());
-        int healthYellow = MathHelper.ceil(abstractClientPlayerEntity.getAbsorptionAmount());
-
-        int heartsRed = MathHelper.ceil(healthRed / 2.0f);
-        boolean lastRedHalf = (healthRed & 1) == 1;
-        int heartsNormal = MathHelper.ceil(maxHealth / 2.0f);
-        int heartsYellow = MathHelper.ceil(healthYellow / 2.0f);
-        boolean lastYellowHalf = (healthYellow & 1) == 1;
-        int heartsTotal = heartsNormal + heartsYellow;
-
-        int heartsPerRow = Config.getHeartStackingEnabled() ? 10 : heartsTotal;
-        int rowsTotal = (heartsTotal + heartsPerRow - 1) / heartsPerRow;
-        int rowOffset = Math.max(10 - (rowsTotal - 2), 3);
-
-        int pixelsTotal = Math.min(heartsTotal, heartsPerRow) * 8 + 1;
-        float maxX = pixelsTotal / 2.0f;
-        for (int heart = 0; heart < heartsTotal; heart++){
-            int row = heart / heartsPerRow;
-            int col = heart % heartsPerRow;
-
-            float x = maxX - col * 8;
-            float y = row * rowOffset;
-            float z = row * 0.01F;
-            drawHeart(model, vertexConsumer, x, y, z, HeartType.EMPTY, guiAtlasManager);
-
-            HeartType type;
-            if (heart < heartsRed) {
-                type = HeartType.RED_FULL;
-                if (heart == heartsRed - 1 && lastRedHalf) {
-                    type = HeartType.RED_HALF;
-                }
-            } else if (heart < heartsNormal) {
-                type = HeartType.EMPTY;
-            } else {
-                type = HeartType.YELLOW_FULL;
-                if (heart == heartsTotal - 1 && lastYellowHalf) {
-                    type = HeartType.YELLOW_HALF;
-                }
-            }
-            if (type != HeartType.EMPTY) {
-                drawHeart(model, vertexConsumer, x, y, z, type, guiAtlasManager);
-            }
-        }
-
-        BufferRenderer.drawWithGlobalProgram(vertexConsumer.end());
+        float x = -textRenderer.getWidth(heartsText) / 2.0F;
+        textRenderer.draw(heartsText, x, 0, 0xFFFF5555, true, model, vertexConsumerProvider, TextLayerType.NORMAL, 0, LightmapTextureManager.MAX_LIGHT_COORDINATE);
 
         matrixStack.pop();
     }
@@ -122,42 +71,18 @@ public abstract class PlayerEntityRendererMixin extends LivingEntityRenderer<Abs
     @Unique
     private static boolean shouldRenderHeartsForEntity(Entity entity) {
         if (entity instanceof AbstractClientPlayerEntity abstractClientPlayerEntity) {
-            return !abstractClientPlayerEntity.isMainPlayer() && hasInvisibilityRequirements(abstractClientPlayerEntity);
+            return !abstractClientPlayerEntity.isMainPlayer();
         }
 
         return false;
     }
 
     @Unique
-    private static boolean hasInvisibilityRequirements(AbstractClientPlayerEntity entity) {
-        if (entity.isInvisible()) {
-            for (ItemStack stack : entity.getArmorItems()) {
-                if (stack.getItem() instanceof ArmorItem) return true;
-            }
-            return false;
+    private static String formatHearts(float hearts) {
+        if (hearts == MathHelper.floor(hearts)) {
+            int whole = (int) hearts;
+            return whole + (whole == 1 ? " Heart" : " Hearts");
         }
-        return true;
-    }
-
-    @Unique
-    private static void drawHeart(Matrix4f model, VertexConsumer vertexConsumer, float x, float y, float z, HeartType type, GuiAtlasManager guiAtlasManager){
-        Sprite sprite = guiAtlasManager.getSprite(type.texture);
-
-        float minU = sprite.getMinU();
-        float maxU = sprite.getMaxU();
-        float minV = sprite.getMinV();
-        float maxV = sprite.getMaxV();
-
-        float heartSize = 9F;
-
-        drawVertex(model, vertexConsumer, x, y - heartSize, z, minU, maxV);
-        drawVertex(model, vertexConsumer, x - heartSize, y - heartSize, z, maxU, maxV);
-        drawVertex(model, vertexConsumer, x - heartSize, y, z, maxU, minV);
-        drawVertex(model, vertexConsumer, x, y, z, minU, minV);
-    }
-
-    @Unique
-    private static void drawVertex(Matrix4f model, VertexConsumer vertices, float x, float y, float z, float u, float v) {
-        vertices.vertex(model, x, y, z).texture(u, v);
+        return String.format(Locale.ROOT, "%.1f Hearts", hearts);
     }
 }
